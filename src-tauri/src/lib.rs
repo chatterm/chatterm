@@ -1,4 +1,5 @@
 pub mod agent_config;
+mod agy;
 mod pty;
 pub mod session;
 pub mod theme;

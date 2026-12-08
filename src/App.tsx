@@ -14,6 +14,7 @@ import "./App.css";
 interface PtyMeta { session_id: string; title: string | null; agent: string | null; state: string | null; preview: string | null; command: string | null; cwd: string | null; }
 
 const AGENT_INFO: Record<string, { mono: string; color: string; name: string }> = {
+  agy:    { mono: "AG", color: "var(--av-6)", name: "Antigravity CLI" },
   claude: { mono: "CC", color: "var(--av-3)", name: "Claude Code" },
   codex:  { mono: "CX", color: "var(--av-4)", name: "Codex" },
   kiro:   { mono: "KR", color: "var(--av-2)", name: "Kiro CLI" },
@@ -70,7 +71,22 @@ export default function App() {
   const activeIdRef = useRef<string | null>(null);
   const lastOutputRef = useRef<Record<string, number>>({});
   const initRef = useRef(false);
-  const createdPtys = useRef<Set<string>>(new Set());
+  const createdPtys = useRef(new Map<string, Promise<void>>());
+
+  // Selecting and resuming a restored row can both request its lazy PTY.
+  // Send input only after that shell exists, including on a background row.
+  const ensurePty = useCallback((id: string, cwd: string | null, command: string | null = null) => {
+    const existing = createdPtys.current.get(id);
+    if (existing) return existing;
+    const ready = invoke<void>("create_session", { id, cols: 120, rows: 40, command, cwd })
+      .catch(error => { createdPtys.current.delete(id); throw error; });
+    createdPtys.current.set(id, ready);
+    ready.then(() => invoke<string | null>("session_cwd", { id }))
+      .then(path => {
+        if (path) setSessions(prev => prev.map(s => s.id === id ? { ...s, cwd: path } : s));
+      }).catch(() => {});
+    return ready;
+  }, []);
 
   sessionsRef.current = sessions;
   activeIdRef.current = activeId;
@@ -98,11 +114,11 @@ export default function App() {
           const restored: Session[] = saved.map((m, i) => {
             const idx = parseInt(m.id.replace("s", "")) || i;
             if (idx >= maxIdx) maxIdx = idx + 1;
-            const agentInfo = m.agent ? AGENT_INFO[m.agent] : null;
             // SSH sessions are restored as shell — we don't auto-reconnect.
             // The _preSSH snapshot is reconstructed from persisted pre_ssh_name
             // so that if the user SSHs again and exits, the original name restores.
-            const wasSsh = m.kind === "ssh" && m.host;
+            const wasSsh = m.host && (m.kind === "ssh" || m.agent === "agy");
+            const agentInfo = !wasSsh && m.agent ? AGENT_INFO[m.agent] : null;
             const shellColor = AVATAR_COLORS[i % AVATAR_COLORS.length];
             const sess: Session = {
               id: m.id,
@@ -115,7 +131,7 @@ export default function App() {
               status: "idle" as const, unread: 0, pinned: m.pinned, muted: false,
               lastActive: Date.now(), lastPreview: "", lines: [],
               cwd: wasSsh ? "~" : (m.cwd || "~"),
-              _agent: m.agent, _command: m.command,
+              _agent: wasSsh ? null : m.agent, _command: wasSsh ? null : m.command,
               _preSSH: m.pre_ssh_name
                 ? { name: m.pre_ssh_name, short: m.pre_ssh_name, avatarMono: "SH", avatarColor: shellColor }
                 : null,
@@ -131,14 +147,8 @@ export default function App() {
           // spawning N login shells in parallel on startup.
           const first = saved[0];
           if (first) {
-            createdPtys.current.add(first.id);
             const spawnCwd = first.cwd && first.cwd !== "~" && !first.host ? first.cwd : null;
-            invoke("create_session", { id: first.id, cols: 120, rows: 40, command: null, cwd: spawnCwd })
-              .then(() => invoke<string | null>("session_cwd", { id: first.id }))
-              .then(cwd => {
-                if (cwd) setSessions(prev => prev.map(s => s.id === first.id ? { ...s, cwd } : s));
-              })
-              .catch(() => {});
+            ensurePty(first.id, spawnCwd).catch(() => {});
           }
           return;
         }
@@ -174,13 +184,15 @@ export default function App() {
     const unlisten = listen<PtyMeta>("pty-meta", (event) => {
       const { session_id, agent, state, preview, command, cwd: metaCwd } = event.payload;
 
-      let didChange = false;
+      const current = sessionsRef.current.find(s => s.id === session_id);
+      const oldCwd = current?.host ? `${current.host}:${current.cwd}` : current?.cwd;
       setSessions(prev => prev.map(s => {
         if (s.id !== session_id) return s;
         const updates: Partial<Session> = {};
 
         // Agent detection → update avatar + name
-        if (agent && s.kind !== "agent") {
+        const switchingAgy = agent !== s._agent && (agent === "agy" || (s._agent === "agy" && !s._agyActive));
+        if (agent && (s.kind !== "agent" || switchingAgy)) {
           const info = AGENT_INFO[agent];
           if (info) {
             updates.kind = "agent";
@@ -191,13 +203,17 @@ export default function App() {
           }
         }
 
+        if (agent === "agy" || (s._agent === "agy" && state === "exited")) {
+          updates._agyActive = state !== "exited";
+        }
+
         // Capture agent command — but only when it belongs to the session's
         // current agent. Without this guard, a cross-agent match in the
         // backend (e.g. detecting codex while session is still labelled kiro)
         // could silently overwrite command with an unrelated process's args.
         if (command) {
           const currentAgent = s._agent;
-          if (!currentAgent || !agent || agent === currentAgent) {
+          if (!currentAgent || !agent || agent === currentAgent || updates._agent === agent) {
             updates._command = command;
           }
         }
@@ -252,7 +268,7 @@ export default function App() {
         } else if (state === "thinking" || state === "working") {
           updates.thinking = true;
           updates.asking = false;
-        } else if (state === "idle") {
+        } else if (state === "idle" || state === "exited") {
           updates.thinking = false;
           updates.asking = false;
         }
@@ -273,13 +289,9 @@ export default function App() {
         // visibly stutters when the user mashes Enter, especially with the
         // pet avatar SVG animations re-running on each pass.
         const changed = Object.entries(updates).some(([k, v]) => (s as unknown as Record<string, unknown>)[k] !== v);
-        if (changed) didChange = true;
         return changed ? { ...s, ...updates } : s;
       }));
-      // Persist only when a value actually changed. The session list is the
-      // source of truth — diffing it (rather than the event payload) catches
-      // OSC 7 re-emits where the cwd string is identical.
-      if (didChange && (agent || metaCwd || command)) {
+      if (agent || (command && command !== current?._command) || (metaCwd && metaCwd !== oldCwd)) {
         setTimeout(() => persistSessions(sessionsRef.current), 100);
       }
     });
@@ -307,17 +319,10 @@ export default function App() {
   const createSession = useCallback(async (name: string, command?: string) => {
     const session = makeSession(name);
     session._command = command || null;
-    createdPtys.current.add(session.id);
     setSessions(prev => { const next = [...prev, session]; persistSessions(next); return next; });
     setActiveId(session.id);
     try {
-      await invoke("create_session", { id: session.id, cols: 120, rows: 40, command: command || null, cwd: null });
-      // Pull initial cwd once the PTY is up (see restore branch for rationale).
-      invoke<string | null>("session_cwd", { id: session.id })
-        .then(cwd => {
-          if (cwd) setSessions(prev => prev.map(s => s.id === session.id ? { ...s, cwd } : s));
-        })
-        .catch(() => {});
+      await ensurePty(session.id, null, command || null);
     } catch (e: any) {
       setSessions(prev => prev.map(s =>
         s.id === session.id ? { ...s, status: "error", lines: [...s.lines, { t: "err" as const, text: String(e) }] } : s
@@ -336,7 +341,13 @@ export default function App() {
       claude: "claude --resume", kiro: "kiro-cli chat --resume", codex: "codex resume --last",
     };
     let resumeCmd = "";
-    if (agent && cmd) {
+    if (agent === "agy") {
+      if (s._agyActive) return;
+      // The exit hint identifies the exact conversation. Without one, agy
+      // offers --continue. Its --resume alias requires a conversation ID.
+      resumeCmd = cmd && /^agy --conversation=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(cmd)
+        ? cmd : "agy --continue";
+    } else if (agent && cmd) {
       if (cmd.includes("--resume") || cmd.includes("resume --last")) resumeCmd = cmd;
       else if (agent === "codex") resumeCmd = "codex resume --last";
       else if (agent === "kiro" && !cmd.includes(" chat")) resumeCmd = cmd + " chat --resume";
@@ -345,6 +356,8 @@ export default function App() {
       resumeCmd = AGENT_RESUME[agent] || "";
     }
     if (resumeCmd) {
+      setActiveId(id);
+      await ensurePty(id, s.cwd && s.cwd !== "~" && !s.host ? s.cwd : null);
       await invoke("write_session", { id, data: resumeCmd + "\n" });
     }
   }, []);
@@ -382,15 +395,9 @@ export default function App() {
     setSessions(prev => prev.map(s => s.id === id ? { ...s, unread: 0 } : s));
     // Lazy PTY creation for restored sessions
     if (!createdPtys.current.has(id)) {
-      createdPtys.current.add(id);
       const s = sessionsRef.current.find(s => s.id === id);
       const spawnCwd = s?.cwd && s.cwd !== "~" && !s.host ? s.cwd : null;
-      invoke("create_session", { id, cols: 120, rows: 40, command: null, cwd: spawnCwd })
-        .then(() => invoke<string | null>("session_cwd", { id }))
-        .then(cwd => {
-          if (cwd) setSessions(prev => prev.map(s => s.id === id ? { ...s, cwd } : s));
-        })
-        .catch(() => {});
+      ensurePty(id, spawnCwd).catch(() => {});
     }
   };
 
@@ -442,6 +449,7 @@ export default function App() {
         onPin={(id) => setSessions(prev => { const next = prev.map(s => s.id === id ? { ...s, pinned: !s.pinned } : s); persistSessions(next); return next; })}
         onRename={(id, name) => setSessions(prev => prev.map(s => s.id === id ? { ...s, short: name, name } : s))}
         onKill={(id) => {
+          createdPtys.current.delete(id);
           invoke("kill_session", { id }).catch(() => {});
           const sideId = sessionsRef.current.find(s => s.id === id)?.sidecarId;
           if (sideId) invoke("kill_session", { id: sideId }).catch(() => {});

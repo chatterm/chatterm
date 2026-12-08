@@ -32,12 +32,12 @@ ChatTerm solves this with an **IM-style session layer** on top of a real termina
 ## Features
 
 - **IM-style sidebar** — Sessions as chat conversations with avatars, previews, and unread badges
-- **Agent auto-detection** — Recognizes Claude Code, Kiro CLI, Codex; updates avatar and status
+- **Agent auto-detection** — Recognizes Claude Code, Kiro CLI, Codex, and Antigravity CLI (`agy`) and updates the avatar and status
 - **Real-time status** — Thinking/idle detection via vscreen pattern matching
-- **Hook-driven previews** — Agent reply previews via Named Pipe (FIFO) IPC, no screen scraping
+- **Reply previews** — Claude, Kiro, and Codex send reply previews via hooks. Antigravity CLI previews come from the completed reply on the terminal screen
 - **Theme system** — Built-in ChatTerm / VS Code Dark / Dark+ themes; macOS can import Terminal profiles
 - **Pet persona 🐾** — Swap monogram tiles for kawaii creatures whose face, wobble, and emote bubble track status (thinking, asking, error, done, idle, unread)
-- **Session persistence** — Restores session list on restart; agents resume with `--resume`
+- **Session persistence** — Restores session list on restart; Antigravity CLI resumes the conversation ID printed on exit, with `agy --continue` as a fallback
 - **⌘K search** — Quick session search by name, cwd, or output
 - **Shell preview** — Shows last command and working directory for shell sessions
 
@@ -54,7 +54,9 @@ ChatTerm solves this with an **IM-style session layer** on top of a real termina
 
 ## Install
 
-ChatTerm itself is one binary; to get the sidebar's reply previews and thinking/idle indicators you also need **agent hooks** wired up. Read the next section once, then pick an install option — each option shows its install command and the matching hook-setup command together.
+Starting with ChatTerm 0.3.3, run `agy` in a terminal to see Antigravity CLI status and reply previews in the sidebar. This version also keeps output flowing after a malformed UTF-8 byte and answers terminal queries while window rendering is paused.
+
+For Claude Code, Kiro CLI, and Codex, install the agent hooks below to enable reply previews.
 
 ### How agent hooks work
 
@@ -251,7 +253,7 @@ design/                     # Design assets
 
 - [x] IM-style session list with avatars and status
 - [x] PTY terminal with xterm.js
-- [x] Agent auto-detection (Claude, Kiro, Codex)
+- [x] Agent auto-detection (Claude, Kiro, Codex, Antigravity CLI)
 - [x] Hook-driven preview via FIFO IPC
 - [x] Theme system with macOS Terminal import on macOS
 - [x] Session persistence and agent resume

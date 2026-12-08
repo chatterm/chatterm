@@ -1,6 +1,59 @@
 {
   "agents": [
     {
+      "id": "agy",
+      "name": "Antigravity CLI",
+      "mono": "AG",
+      "color": "var(--av-6)",
+      "detect": {
+        "screen_contains": [
+          "\u001b[1mAntigravity CLI ",
+          "Welcome to Antigravity CLI!",
+          "Welcome to the Antigravity CLI.",
+          "Antigravity CLI requires permission to read, edit, and execute files here."
+        ],
+        "screen_regex": [
+          "^(?:[▄▀█]+\\s+)?Antigravity CLI \\d+\\.\\d+\\.\\d+\\S*$",
+          "^Welcome to (?:the )?Antigravity CLI[!.]",
+          "^Antigravity CLI requires permission to read, edit, and execute files here\\.$"
+        ]
+      },
+      "state": {
+        "thinking": {
+          "screen_regex": [
+            "^esc to cancel(?:\\s|$)"
+          ]
+        },
+        "asking": {
+          "screen_regex": [
+            "^Welcome to the Antigravity CLI\\. You are currently not signed in\\.$",
+            "^(?:>\\s*)?Yes, I trust this folder$",
+            "^(?:>\\s*)?\\d+\\. No, cancel$",
+            "^↑/↓ Navigate · tab Amend(?:\\s|$)",
+            "^↑/↓ Navigate · enter (?:Toggle|Confirm)$"
+          ]
+        },
+        "idle": {
+          "screen_regex": [
+            "^\\? for shortcuts(?:\\s|$)"
+          ]
+        }
+      },
+      "chrome": [
+        "^Antigravity CLI \\d",
+        "^─{3,}",
+        "^>$",
+        "^\\? for shortcuts",
+        "^esc to cancel",
+        "^[⣷⣯⣟⡿⢿⣻⣽⣾]\\s",
+        "^● .+\\(ctrl\\+o to expand\\)$"
+      ],
+      "reply_prefix": [],
+      "input_prefix": [
+        "> "
+      ]
+    },
+    {
       "id": "claude",
       "name": "Claude Code",
       "mono": "CC",

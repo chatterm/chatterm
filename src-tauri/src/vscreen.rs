@@ -18,6 +18,7 @@ struct ScreenInner {
     cursor_col: usize,
     rows: usize,
     cols: usize,
+    synchronized_output: bool,
 }
 
 impl ScreenInner {
@@ -28,6 +29,7 @@ impl ScreenInner {
             cursor_col: 0,
             rows: ROWS,
             cols: COLS,
+            synchronized_output: false,
         }
     }
 
@@ -90,7 +92,7 @@ impl Perform for ScreenInner {
     fn csi_dispatch(
         &mut self,
         params: &Params,
-        _intermediates: &[u8],
+        intermediates: &[u8],
         _ignore: bool,
         action: char,
     ) {
@@ -99,6 +101,9 @@ impl Perform for ScreenInner {
         let p2 = p.get(1).copied().unwrap_or(1) as usize;
 
         match action {
+            'h' | 'l' if intermediates == b"?" && p.contains(&2026) => {
+                self.synchronized_output = action == 'h';
+            }
             'A' => {
                 self.cursor_row = self.cursor_row.saturating_sub(p1);
             } // cursor up
@@ -168,6 +173,11 @@ impl Perform for ScreenInner {
             'G' => {
                 self.cursor_col = (p1.saturating_sub(1)).min(self.cols - 1);
             } // cursor horizontal absolute
+            'X' => {
+                // ECH clears the previous footer without moving the cursor.
+                let end = (self.cursor_col + p1.max(1)).min(self.cols);
+                self.grid[self.cursor_row][self.cursor_col..end].fill(' ');
+            }
             'd' => {
                 self.cursor_row = (p1.saturating_sub(1)).min(self.rows - 1);
             } // cursor vertical absolute
@@ -179,7 +189,17 @@ impl Perform for ScreenInner {
     fn hook(&mut self, _params: &Params, _intermediates: &[u8], _ignore: bool, _action: char) {}
     fn put(&mut self, _byte: u8) {}
     fn unhook(&mut self) {}
-    fn esc_dispatch(&mut self, _intermediates: &[u8], _ignore: bool, _byte: u8) {}
+    fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
+        // Reverse Index: agy uses ESC M to insert room above its composer.
+        if !ignore && intermediates.is_empty() && byte == b'M' {
+            if self.cursor_row == 0 {
+                self.grid.pop();
+                self.grid.insert(0, vec![' '; self.cols]);
+            } else {
+                self.cursor_row -= 1;
+            }
+        }
+    }
 }
 
 impl Default for VScreen {
@@ -204,6 +224,10 @@ impl VScreen {
     /// Get all non-empty screen rows
     pub fn rows(&self) -> Vec<String> {
         self.inner.all_rows()
+    }
+
+    pub fn synchronized_output(&self) -> bool {
+        self.inner.synchronized_output
     }
 
     /// Get a specific row

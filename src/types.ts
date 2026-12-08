@@ -60,6 +60,7 @@ export interface Session {
   sidecarId?: string;
   // Internal fields — not persisted directly, but used at runtime
   _agent?: string | null;
+  _agyActive?: boolean;
   _command?: string | null;
   _preSSH?: { name: string; short: string; avatarMono: string; avatarColor: string } | null;
 }
