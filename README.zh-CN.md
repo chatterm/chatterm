@@ -32,12 +32,12 @@ ChatTerm 在真实终端之上提供 **IM 风格的会话管理层**。
 ## 功能特性
 
 - **IM 风格侧边栏** — 会话以聊天对话形式展示，带头像、预览、未读标记
-- **Agent 自动识别** — 识别 Claude Code、Kiro CLI、Codex，自动更新头像和状态
+- **Agent 自动识别** — 识别 Claude Code、Kiro CLI、Codex 和 Antigravity CLI（`agy`），自动更新头像和状态
 - **实时状态检测** — 通过 vscreen 模式匹配检测 thinking/idle 状态
-- **Hook 驱动预览** — 通过 Named Pipe (FIFO) IPC 获取 Agent 回复预览，无需屏幕刮取
+- **回复预览** — Claude、Kiro 和 Codex 通过 hooks 回传预览。Antigravity CLI 直接从终端画面提取已完成的回复
 - **主题系统** — 内置 ChatTerm / VS Code Dark / Dark+，macOS 可导入 Terminal 主题
 - **萌宠头像 🐾** — 一键把头像方块换成会眨眼、会摇摆、会喊「!」的小动物，表情和气泡跟随会话状态（thinking / asking / error / done / idle / 未读）
-- **会话持久化** — 重启后恢复会话列表，Agent 会话支持 `--resume` 恢复
+- **会话持久化** — 重启后恢复会话列表，Antigravity CLI 优先恢复退出时显示的会话 ID，缺少 ID 时使用 `agy --continue`
 - **⌘K 搜索** — 按名称、工作目录或输出快速搜索会话
 - **Shell 预览** — 显示 Shell 会话的最后命令和工作目录
 
@@ -54,7 +54,9 @@ ChatTerm 在真实终端之上提供 **IM 风格的会话管理层**。
 
 ## 安装
 
-ChatTerm 本体只是一个二进制；侧边栏的回复预览和思考/空闲指示还需要额外配**Agent Hooks**。先看下一节"hook 工作原理"，再按场景选一种安装方式——每种方式下面都把安装命令和对应的 hook 配置命令写在一起了。
+从 ChatTerm 0.3.3 起，在终端运行 `agy` 即可在侧栏查看 Antigravity CLI 的状态和回复预览。此版本遇到无效 UTF-8 字节后会继续显示后续文字，窗口暂停绘制时也能继续应答终端查询。
+
+Claude Code、Kiro CLI 和 Codex 的回复预览需要安装下文的 Agent Hooks。
 
 ### Agent Hooks 工作原理
 
@@ -251,7 +253,7 @@ design/                     # 设计资源
 
 - [x] IM 风格会话列表，带头像和状态
 - [x] PTY 终端 + xterm.js
-- [x] Agent 自动识别（Claude、Kiro、Codex）
+- [x] Agent 自动识别（Claude、Kiro、Codex、Antigravity CLI）
 - [x] Hook 驱动的 FIFO IPC 预览
 - [x] 主题系统 + macOS Terminal 导入（macOS）
 - [x] 会话持久化 + Agent 恢复

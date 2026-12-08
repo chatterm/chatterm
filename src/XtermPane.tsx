@@ -96,22 +96,12 @@ function getOrCreate(sessionId: string): { term: Terminal; fit: FitAddon } {
     invoke("write_session", { id: sessionId, data });
   });
 
-  // PTY → xterm (listen once, stays alive)
-  // Coalesce writes per animation frame to avoid stutter in release builds
-  // where the optimized PTY reader emits many small chunks.
+  // xterm queues writes and batches paints itself. Feed its parser even when
+  // the webview pauses animation frames so TUIs still receive terminal replies.
   let unlisten: UnlistenFn | null = null;
-  let pendingData = "";
-  let rafId = 0;
   listen<PtyOutput>("pty-output", (event) => {
     if (event.payload.session_id === sessionId) {
-      pendingData += event.payload.data;
-      if (!rafId) {
-        rafId = requestAnimationFrame(() => {
-          term.write(pendingData);
-          pendingData = "";
-          rafId = 0;
-        });
-      }
+      term.write(event.payload.data);
     }
   }).then(fn => {
     unlisten = fn;

@@ -534,10 +534,10 @@ export default function Sidebar({ sessions, activeId, onSelect, onNew, onSearch,
       <div style={{ flex: 1, overflowY: "auto", paddingTop: 6 }}>
         {fil(pinned).length > 0 && (
           <><SectionLabel>PINNED</SectionLabel>
-          {fil(pinned).map(s => <SessionRow key={s.id} session={s} active={s.id === activeId} onClick={() => onSelect(s.id)} onPin={() => onPin(s.id)} onRename={(name) => onRename(s.id, name)} onKill={() => onKill(s.id)} onResume={s.kind === "agent" && s.status === "idle" ? () => onResume(s.id) : undefined} />)}</>
+          {fil(pinned).map(s => <SessionRow key={s.id} session={s} active={s.id === activeId} onClick={() => onSelect(s.id)} onPin={() => onPin(s.id)} onRename={(name) => onRename(s.id, name)} onKill={() => onKill(s.id)} onResume={s.kind === "agent" && s.status === "idle" && !s._agyActive ? () => onResume(s.id) : undefined} />)}</>
         )}
         <SectionLabel>RECENT</SectionLabel>
-        {fil(recent).map(s => <SessionRow key={s.id} session={s} active={s.id === activeId} onClick={() => onSelect(s.id)} onPin={() => onPin(s.id)} onRename={(name) => onRename(s.id, name)} onKill={() => onKill(s.id)} onResume={s.kind === "agent" && s.status === "idle" ? () => onResume(s.id) : undefined} />)}
+        {fil(recent).map(s => <SessionRow key={s.id} session={s} active={s.id === activeId} onClick={() => onSelect(s.id)} onPin={() => onPin(s.id)} onRename={(name) => onRename(s.id, name)} onKill={() => onKill(s.id)} onResume={s.kind === "agent" && s.status === "idle" && !s._agyActive ? () => onResume(s.id) : undefined} />)}
         {fil(recent).length === 0 && fil(pinned).length === 0 && (
           <div style={{ padding: "40px 20px", textAlign: "center", color: "var(--text-mute)", fontSize: 12 }}>
             {sessions.length === 0 ? "No sessions yet. Press + to create one." : "No sessions match this filter."}

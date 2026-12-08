@@ -232,18 +232,10 @@ impl PtyManager {
                 match std::io::Read::read(&mut buf_reader, &mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        // Prepend any leftover bytes from previous read
-                        let mut combined = std::mem::take(&mut utf8_carry);
-                        combined.extend_from_slice(&buf[..n]);
-
-                        // Find the last valid UTF-8 boundary
-                        let valid_up_to = match std::str::from_utf8(&combined) {
-                            Ok(_) => combined.len(),
-                            Err(e) => e.valid_up_to(),
-                        };
-
-                        let data = String::from_utf8_lossy(&combined[..valid_up_to]).to_string();
-                        utf8_carry = combined[valid_up_to..].to_vec();
+                        let data = decode_pty_chunk(&mut utf8_carry, &buf[..n]);
+                        if data.is_empty() {
+                            continue;
+                        }
 
                         // Feed into virtual screen (only valid UTF-8 portion)
                         vscreen.feed(data.as_bytes());
@@ -357,11 +349,26 @@ impl PtyManager {
                             }
                         }
 
+                        let rows = vscreen.rows();
                         // Detect agent from content (always try, allows switching agents)
-                        if agent.is_none() {
-                            if let Some(cfg) = agent_config::detect_agent(None, &data) {
+                        let previous_exited = last_state.as_deref() == Some("exited");
+                        let agy_active = !previous_exited && last_agent_cfg.is_some_and(|cfg| cfg.id == "agy");
+                        if agent.is_none() && !agy_active {
+                            let detected = agent_config::detect_agent(None, &data).or_else(|| {
+                                if last_agent_cfg.is_none() {
+                                    agent_config::detect_agent_from_rows(&rows)
+                                } else if previous_exited {
+                                    let fresh_rows = rows.rsplit(|r| r == crate::agy::EXIT_HINT).next().unwrap_or_default();
+                                    agent_config::detect_agent_from_rows(fresh_rows)
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(cfg) = detected {
                                 // Only update if different from current
-                                if last_agent_cfg.map(|c| c.id.as_str()) != Some(cfg.id.as_str()) {
+                                if last_agent_cfg.map(|c| c.id.as_str()) != Some(cfg.id.as_str())
+                                    || previous_exited
+                                {
                                     agent = Some(cfg.id.clone());
                                 }
                             }
@@ -371,7 +378,7 @@ impl PtyManager {
                         let cur_cfg = agent
                             .as_deref()
                             .and_then(|id| agent_config::agents().iter().find(|a| a.id == id))
-                            .or(last_agent_cfg);
+                            .or(last_agent_cfg.filter(|_| !previous_exited));
 
                         // Check for OSC 777/99 notifications
                         let notification = extract_osc777(&data).or_else(|| extract_osc99(&data));
@@ -387,10 +394,19 @@ impl PtyManager {
                         // Normal mode (hooks installed): OSC 777 only
                         // Verbose mode (no hooks): OSC 777 > vscreen scrape fallback
                         let verbose = std::env::var("CHATTERM_VERBOSE").is_ok();
-                        let rows = vscreen.rows();
+                        let agy = cur_cfg.is_some_and(|cfg| cfg.id == "agy");
+                        // A single agy repaint can span many reads. Sample its footer and
+                        // reply together, after the closing synchronized-output sequence.
+                        let partial_frame = agy && vscreen.synchronized_output();
+                        let resume_command = if agy && !partial_frame { crate::agy::resume_command(&rows) } else { None };
                         let preview = notif_preview.or_else(|| {
+                            if partial_frame { return None; }
+                            if let Some(cfg) = cur_cfg.filter(|cfg| cfg.id == "agy") {
+                                return crate::agy::reply_preview(&rows, cfg, last_state.as_deref() == Some("thinking"));
+                            }
                             // Shell sessions (no agent): only update on newline (user pressed Enter)
                             if cur_cfg.is_none() {
+                                if previous_exited { return None; }
                                 if !data.contains('\n') && !data.contains('\r') {
                                     return None;
                                 }
@@ -500,7 +516,9 @@ impl PtyManager {
                         }
 
                         // Detect state: screen detection takes priority (more real-time than OSC title)
-                        if let Some(cfg) = cur_cfg {
+                        if resume_command.is_some() {
+                            state = Some("exited".to_owned());
+                        } else if let Some(cfg) = cur_cfg.filter(|_| !partial_frame) {
                             if let Some(screen_state) = cfg.detect_state_from_screen(&rows) {
                                 state = Some(screen_state.to_string());
                             }
@@ -508,7 +526,8 @@ impl PtyManager {
 
                         // Emit metadata
                         let agent_changed = agent.is_some()
-                            && agent.as_deref() != last_agent_cfg.map(|c| c.id.as_str());
+                            && (agent.as_deref() != last_agent_cfg.map(|c| c.id.as_str())
+                                || previous_exited && !partial_frame && resume_command.is_none());
                         let state_changed = state.is_some() && state != last_state;
                         if agent_changed
                             || state_changed
@@ -527,10 +546,14 @@ impl PtyManager {
                                 session_id: session_id.clone(),
                                 title,
                                 agent: if agent_changed { agent.clone() } else { None },
-                                state: if state_changed { state } else { None },
+                                state: if state_changed || agent_changed { state } else { None },
                                 preview: if preview_changed { preview } else { None },
                                 notification: notification.clone(),
-                                command: if agent_changed {
+                                command: if resume_command.is_some() {
+                                    resume_command
+                                } else if agent_changed && agy {
+                                    Some("agy --continue".into())
+                                } else if agent_changed {
                                     detect_agent_command(agent.as_deref(), child_pid)
                                 } else {
                                     None
@@ -552,7 +575,7 @@ impl PtyManager {
                         // the correct OSC 7 path.
                         // CWD probe: spawn on a separate thread to avoid blocking
                         // the reader. Results arrive via cwd_rx on the next iteration.
-                        if last_agent_cfg.is_none()
+                        if cur_cfg.is_none()
                             && child_pid > 0
                             && !cwd_via_remote_osc7
                             && last_osc7_time.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10))
@@ -574,8 +597,15 @@ impl PtyManager {
                             data,
                         });
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
+            }
+            if !utf8_carry.is_empty() {
+                on_output(PtyOutput {
+                    session_id,
+                    data: char::REPLACEMENT_CHARACTER.to_string(),
+                });
             }
         });
 
@@ -656,6 +686,32 @@ impl PtyManager {
 impl Default for PtyManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Only an incomplete trailing character can be repaired by the next PTY read.
+fn decode_pty_chunk(pending: &mut Vec<u8>, bytes: &[u8]) -> String {
+    pending.extend_from_slice(bytes);
+    let mut rest = pending.as_slice();
+    let mut text = String::with_capacity(rest.len());
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                text.push_str(valid);
+                pending.clear();
+                return text;
+            }
+            Err(err) => {
+                let (valid, tail) = rest.split_at(err.valid_up_to());
+                text.push_str(std::str::from_utf8(valid).unwrap());
+                let Some(len) = err.error_len() else {
+                    pending.drain(..pending.len() - tail.len());
+                    return text;
+                };
+                text.push(char::REPLACEMENT_CHARACTER);
+                rest = &tail[len..];
+            }
+        }
     }
 }
 
@@ -882,6 +938,7 @@ fn detect_agent_command(agent: Option<&str>, root_pid: u32) -> Option<String> {
 #[cfg(not(windows))]
 fn detect_agent_cwd(agent: Option<&str>, root_pid: u32) -> Option<String> {
     let bin = match agent? {
+        "agy" => "agy",
         "claude" => "claude",
         "kiro" => "kiro-cli",
         "codex" => "codex",
@@ -1306,6 +1363,46 @@ fn expand_path(_home: &str, path: &str) -> String {
 #[cfg(test)]
 mod pty_tests {
     use super::*;
+
+    #[test]
+    fn decode_pty_output_at_every_read_boundary() {
+        // Include a broken multibyte sequence between a redraw and valid CJK/emoji.
+        let stream = [b"\x1b[?2026h\xe2\x82".as_slice(), "中文🙂\x1b[?2026l".as_bytes()].concat();
+        for size in 1..=stream.len() {
+            let mut pending = Vec::new();
+            let mut output = String::new();
+            for chunk in stream.chunks(size) {
+                output.push_str(&decode_pty_chunk(&mut pending, chunk));
+                assert!(pending.len() <= 3);
+            }
+            assert!(pending.is_empty());
+            assert_eq!(output, String::from_utf8_lossy(&stream));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pty_keeps_forwarding_output_after_invalid_utf8() {
+        let manager = PtyManager::new();
+        let (tx, rx) = mpsc::channel();
+        manager.create_session(
+            CreateSessionRequest {
+                id: "utf8-test", cols: 80, rows: 24, cwd: Some("/"),
+                command: Some(r#"exec /bin/sh -c 'printf "before\377after\342"'"#),
+            },
+            move |o| tx.send(o.data).unwrap(),
+            |_| {},
+        ).unwrap();
+        let mut output = String::new();
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok(chunk) => output.push_str(&chunk),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(err) => panic!("PTY reader did not finish: {err}"),
+            }
+        }
+        assert!(output.ends_with("before�after�"), "{output:?}");
+    }
 
     // --- extract_osc7 ---
 

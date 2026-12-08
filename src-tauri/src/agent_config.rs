@@ -23,6 +23,7 @@ struct AgentDef {
 struct DetectDef {
     #[serde(default)] osc_title_contains: Vec<String>,
     #[serde(default)] screen_contains: Vec<String>,
+    #[serde(default)] screen_regex: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,6 +51,7 @@ pub struct AgentConfig {
     pub color: String,
     detect_osc: Vec<String>,
     detect_screen: Vec<String>,
+    detect_rows: Vec<Regex>,
     thinking_osc_prefix: Vec<String>,
     thinking_screen: Vec<Regex>,
     idle_osc_prefix: Vec<String>,
@@ -74,6 +76,7 @@ pub fn agents() -> &'static Vec<AgentConfig> {
                 id: a.id, name: a.name, mono: a.mono, color: a.color,
                 detect_osc: a.detect.osc_title_contains,
                 detect_screen: a.detect.screen_contains,
+                detect_rows: compile_regexes(&a.detect.screen_regex),
                 thinking_osc_prefix: a.state.thinking.osc_title_prefix,
                 thinking_screen: compile_regexes(&a.state.thinking.screen_regex),
                 idle_osc_prefix: a.state.idle.osc_title_prefix,
@@ -130,7 +133,10 @@ impl AgentConfig {
                 if re.is_match(t) { return Some("asking"); }
             }
         }
-        // Thinking: scan ALL rows for thinking indicators
+        // agy keeps its activity indicator in the footer. The conversation
+        // above it can quote the same shortcut or an earlier status.
+        let rows = if self.id == "agy" { &rows[rows.len().saturating_sub(1)..] } else { rows };
+        // Thinking indicators for the other agents can appear anywhere.
         for row in rows.iter() {
             let t = row.trim();
             if t.is_empty() { continue; }
@@ -195,6 +201,11 @@ pub fn detect_agent(title: Option<&str>, content: &str) -> Option<&'static Agent
         return Some(a);
     }
     agents.iter().find(|a| a.id != "kiro" && a.detect_from_content(content))
+}
+
+/// The initial banner may span PTY reads or contain styling between words.
+pub fn detect_agent_from_rows(rows: &[String]) -> Option<&'static AgentConfig> {
+    agents().iter().find(|a| a.detect_rows.iter().any(|re| rows.iter().any(|r| re.is_match(r.trim()))))
 }
 
 #[cfg(test)]
