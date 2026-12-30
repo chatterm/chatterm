@@ -121,6 +121,8 @@ function getOrCreate(sessionId: string): { term: Terminal; fit: FitAddon } {
   return newEntry;
 }
 
+const isMacPlatform = /Mac/i.test(navigator.platform);
+
 interface Props {
   sessionId: string;
 }
@@ -155,6 +157,24 @@ export default function XtermPane({ sessionId }: Props) {
       //
       // Fix: listen for both patterns. Use defaultPrevented to detect if
       // xterm.js already handled the event (avoids double-send).
+      // macOS IME punctuation fix (WKWebView). For punctuation typed through a
+      // Chinese IME (e.g. Shift+9 -> "（", Shift+[ -> "「"), WebKit fires the
+      // `input` event BEFORE the keydown (keyCode 229). While Shift is still
+      // held, xterm.js's _keyDownSeen is true from the Shift keydown, so it
+      // skips this input as "already handled by keydown", and the later
+      // keydown path sees no textarea diff. The character is lost until the
+      // next press. Clear the flag just before xterm's own input listener
+      // runs so it takes the normal insertText path.
+      const termEl = (term as Terminal).element;
+      if (isMacPlatform && termEl) {
+        termEl.addEventListener("input", (e: Event) => {
+          const ie = e as InputEvent;
+          if (ie.inputType !== "insertText" || ie.isComposing || !ie.data) return;
+          const core = (term as any)._core;
+          if (core && core._keyDownSeen) core._keyDownSeen = false;
+        }, true);
+      }
+
       const ta = term.textarea;
       if (ta && !(ta as any).__imePatched) {
         // Pattern 1: Sogou non-composition insertText
